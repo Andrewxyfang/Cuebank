@@ -458,8 +458,11 @@ export function createExpertModels({directory, installDir = process.env.DSH_INST
 
   async function ready() {
     if (closed) throw problem('EXPERT_MODELS_CLOSED', 'Cuebank 专家模型服务已关闭。', 503);
-    lifetime ??= compose().catch(() => {
+    lifetime ??= compose().catch(error => {
       lifetime = undefined;
+      if (error.code === 'MODULE_NOT_FOUND' || error.code === 'ERR_MODULE_NOT_FOUND') {
+        throw problem('EXPERT_MODELS_UNAVAILABLE', '缺少专家运行库。Codex 用户请在通用包解压目录运行 node install.mjs 并重启 Codex。DSH 用户请检查宿主运行库。', 503);
+      }
       throw problem('EXPERT_MODELS_UNAVAILABLE', '无法加载 Cuebank 独立专家模型服务。请检查 DSH 运行时和 Cuebank 数据目录。', 503);
     });
     return lifetime;

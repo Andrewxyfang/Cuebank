@@ -23,6 +23,13 @@ test('Codex stdio and browser share one Cuebank store',async t=>{
   assert.equal((await call('workbench')).url,url);
   assert.match(await (await fetch(url)).text(),/browser.js/);
   const api=url+'api/cuebank-open/';
+  if(process.env.CUEBANK_TEST_EXPERTS==='1'){
+    const response=await fetch(api+'design-providers');
+    assert.equal(response.status,200);
+    const {providers,catalog}=await response.json();
+    assert.deepEqual(providers,[]);
+    assert.ok(Object.keys(catalog).length);
+  }
   assert.equal((await fetch(api+'projects',{headers:{Origin:'https://example.com'}})).status,403);
   assert.equal((await call('mode')).title,'MV动画原创');
   const {projectId}=await call('create_project',{title:'测试'});

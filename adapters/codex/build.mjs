@@ -18,6 +18,9 @@ await json(plugin+'/.codex-plugin/plugin.json',{name:'cuebank',version,descripti
   skills:'./skills/',mcpServers:'./.mcp.json',requires_local_executor:true,
   interface:{displayName:'Cuebank',shortDescription:'编辑时间轴、管理视频项目和设计模式',category:'Productivity',defaultPrompt:['打开 Cuebank 工作台']}});
 await json(plugin+'/.mcp.json',{mcpServers:{cuebank:{command:'node',args:['./adapters/codex/server.mjs'],cwd:'.',tool_timeout_sec:600}}});
+for(const file of ['install.mjs','install.cmd']){
+  await cp('adapters/codex/'+file,market+'/'+file);
+}
 for(const file of ['package.json','package-lock.json']){
   await cp('adapters/experts/'+file,market+'/experts/'+file);
 }

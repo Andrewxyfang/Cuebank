@@ -8,7 +8,8 @@ import {join,resolve} from 'node:path';
 import {createCuebank,prefix} from '../../src/index.js';
 
 const root=resolve(process.env.CUEBANK_CODEX_DATA_DIR||join(homedir(),'.cuebank-codex'));
-const experts=join(homedir(),'.cuebank-experts');
+const base=join(homedir(),'.cuebank-experts');
+const experts=existsSync(join(base,'runtime'))?join(base,'runtime'):base;
 if(!process.env.DSH_INSTALL_DIR&&existsSync(join(experts,'node_modules/@deepseek-ai/dsh-llm')))
   process.env.DSH_INSTALL_DIR=experts;
 const assets=new Map([['/',['text/html; charset=utf-8','index.html']],['/browser.js',['text/javascript','browser.js']]]);

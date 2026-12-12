@@ -23,6 +23,8 @@ with tempfile.TemporaryDirectory(dir=root) as tmp:
         if z.testzip():
             raise ValueError("Invalid archive")
         z.getinfo(".agents/plugins/marketplace.json")
+        for file in ("install.mjs", "install.cmd", "experts/package.json", "experts/package-lock.json"):
+            z.getinfo(file)
         z.getinfo("LICENSE")
         z.getinfo("plugins/cuebank/LICENSE")
         for name in ("package.json", "cordis.patch.yml", "index.js", "src/client.js",

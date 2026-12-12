@@ -15,7 +15,7 @@
 | 平台 | 从哪里安装 | 工作台入口 |
 | --- | --- | --- |
 | DSH | 解压后的 `plugins/cuebank` 文件夹 | DSH 侧栏中的 Cuebank |
-| Codex | 解压后包含 `.agents` 和 `plugins` 的根目录 | 在会话中让 Agent 打开本机工作台 |
+| Codex | 在解压根目录双击 `install.cmd`（Windows），或运行 `node install.mjs` | 在会话中让 Agent 打开本机工作台 |
 
 音频分析、参考片截取和成片探测需要 `ffmpeg`、`ffprobe`。将两者加入 PATH，或把 `CUEBANK_FFMPEG_DIR` 指向它们所在的目录，再重启宿主。手工编辑和本机音频分析无需模型密钥。
 
@@ -27,17 +27,19 @@
 
 ### Codex
 
-需要支持 `codex plugin` 的 Codex CLI 和 Node.js 22+。如需独立专家会话，建议直接使用 Node.js 24.9+。
+准备支持 `codex plugin` 的 Codex CLI、Node.js 和 npm。推荐使用 Node.js 24 LTS。使用 Node.js 22 时请升级到 22.19 或更高版本，以满足专家模块的依赖要求。
 
-在**解压根目录**打开终端并执行以下命令。安装后请保留这个目录，供本地插件市场使用。
+**Windows 用户可以直接双击解压根目录下的 `install.cmd`。** Windows、macOS 和 Linux 也可以在同一目录打开终端运行以下命令。两种方式任选其一。
 
 ```sh
-codex plugin marketplace add .
-codex plugin add cuebank@cuebank-local
-codex plugin list
+node install.mjs
 ```
 
-看到 `cuebank@cuebank-local` 已启用后，新建一个 Codex 会话，输入下面这句话。
+安装器先检查已有专家运行库，缺少时通过 npm 按锁文件安装所需模块，并在临时目录验证供应商列表和模型目录。验证通过后，安装器会注册本地插件市场并安装 Cuebank。首次下载需要联网。请保留解压目录，供本地市场使用。
+
+升级时建议将新版解压到新的固定目录，保留旧目录直到升级完成。安装器会将仅包含 Cuebank 的 `cuebank-local` 市场切换到新目录，保留已有项目与模型配置。
+
+安装成功后，完全退出并重启 Codex，新建一个会话，输入下面这句话。
 
 > 使用 cuebank-video-workflow，调用 cuebank_workbench 打开工作台，给我可点击的本机链接。
 
@@ -118,16 +120,11 @@ python -X utf8 blind.py "<项目目录>/project.json" "<新输出路径>/tracks.
 
 ## 专家咨询
 
-Codex 的日常编辑、音频分析和 Agent 写入无需安装 DSH。原版专家咨询使用 DSH 的独立运行库和自行配置的模型，不使用 Codex 订阅。已有可解析 @deepseek-ai/dsh-llm 等模块的安装目录可设置 DSH_INSTALL_DIR。否则用 Node 24.9+ 在解压目录执行以下 PowerShell 命令，安装到专用目录，npm ci 会重建该目录下的 node_modules。
+打开工作台的 **设置 → 咨询模型供应商**，点击 **添加供应商**。首次使用时供应商列表为空，能打开模板选择和输入表单即表示服务已加载。实际咨询需要自行配置供应商和模型，费用与 Codex 订阅分开。
 
-```powershell
-$target = Join-Path $HOME '.cuebank-experts'
-New-Item -ItemType Directory -Force $target | Out-Null
-Copy-Item ./experts/package*.json $target
-npm.cmd ci --prefix $target --ignore-scripts --no-audit --no-fund
-```
-
-安装后重启 Codex。DSH 用户可直接使用宿主提供的兼容运行库。
+- DSH 直接使用宿主提供的兼容模块。Codex 安装器自动准备专家模块，无需另外安装 DSH 桌面端。
+- 新装的运行库位于 `~/.cuebank-experts/runtime`。已手工安装在 `~/.cuebank-experts` 的兼容版本可继续使用。显式设置的 `DSH_INSTALL_DIR` 优先级最高，请确保该变量指向有效的绝对路径。
+- 如果只通过 Codex CLI 注册了插件，或安装中断，请在解压目录重新运行 `node install.mjs`，然后完全退出并重启 Codex。仅刷新旧工作台页面无法使旧进程加载新模块。
 
 要使用专家，在设置中配置自己信任的供应商和模型，再在模式中为席位选择模型。先用 `action: "info"` 查询实际席位，`discuss` 和 `final_review` 均须显式选择 `targetAdvisorIds`。正式评审需制作端先自审并传入 `expectedRevision` 和 `productionApproved: true`，结论仅对应所选席位与该版本，不替代隔离盲读。
 
@@ -159,6 +156,7 @@ npm run release
 - `src/index.js` 提供共享运行时和 DSH 注册入口，`src/client.js` 实现工作台，`adapters/codex/` 提供 MCP 服务和浏览器适配。
 - `seed/` 保存两种内置模式，`skills/` 提供工作流说明。
 - 可选测试 `npm run test:runtime` 使用模拟模型，需要设置 `DSH_INSTALL_DIR`。可用 `npm ci --prefix adapters/experts --ignore-scripts` 安装依赖，再将变量指向 `adapters/experts` 的绝对路径。
+- 发布前可运行 `python adapters/codex/install-test.py`。它会解压发行包，在临时用户目录中调用 Codex CLI 完成两次安装，检查依赖复用、供应商接口、项目读写和模拟专家会话。需要 npm 能访问依赖或已有本地缓存。
 
 ## 许可
 

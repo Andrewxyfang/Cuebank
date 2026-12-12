@@ -1,0 +1,165 @@
+# Cuebank
+
+**在同一条音乐时间轴上写分镜、听节拍、改镜头。** Cuebank 是适用于 DeepSeek Harness（DSH）和 Codex 的本地视频设计工作台。你可以手动编排画面和动作，也可以让 Agent 读取指定片段、补写分镜，再逐条批注。
+
+[**下载 DSH + Codex 通用安装包**](https://github.com/Andrewxyfang/Cuebank/raw/refs/heads/main/downloads/Cuebank-DSH-Codex.zip) · [安装](#安装) · [第一个项目](#第一个项目) · [专家咨询](#专家咨询) · [从源码构建](#从源码构建) · [Apache-2.0](LICENSE)
+
+![Cuebank 的「末班车 · 雨夜站台」示例，音频节拍和低频曲线下方依次是段落、素材、画面、动作四条轨道](docs/workbench.png)
+
+*示例项目「末班车 · 雨夜站台」。截图使用合成音频，安装包不包含演示项目。*
+
+## 安装
+
+下载上方的 **`Cuebank-DSH-Codex.zip`**，一次解压到固定位置。GitHub 的 Code → Download ZIP 下载的是源码，直接安装请使用上方链接。两个平台可以单独安装，也可以同时使用。
+
+| 平台 | 从哪里安装 | 工作台入口 |
+| --- | --- | --- |
+| DSH | 解压后的 `plugins/cuebank` 文件夹 | DSH 侧栏中的 Cuebank |
+| Codex | 解压后包含 `.agents` 和 `plugins` 的根目录 | 在会话中让 Agent 打开本机工作台 |
+
+音频分析、参考片截取和成片探测需要 `ffmpeg`、`ffprobe`。将两者加入 PATH，或把 `CUEBANK_FFMPEG_DIR` 指向它们所在的目录，再重启宿主。手工编辑和本机音频分析无需模型密钥。
+
+### DSH
+
+1. 使用支持 Host 和 Web 客户端插件的 DSH。在插件管理中选择从本地添加，选中 **`plugins/cuebank`**，该目录下应有 `package.json` 和 `cordis.patch.yml`。
+2. 启用插件并刷新页面。点击侧栏 **Cuebank → 模式**，确认能看到两种预设。
+3. 如果装过其他版本，先在当前 profile 中停用旧版，或使用独立 profile，避免工具和 Skill 重名。
+
+### Codex
+
+需要支持 `codex plugin` 的 Codex CLI 和 Node.js 22+。如需独立专家会话，建议直接使用 Node.js 24.9+。
+
+在**解压根目录**打开终端并执行以下命令。安装后请保留这个目录，供本地插件市场使用。
+
+```sh
+codex plugin marketplace add .
+codex plugin add cuebank@cuebank-local
+codex plugin list
+```
+
+看到 `cuebank@cuebank-local` 已启用后，新建一个 Codex 会话，输入下面这句话。
+
+> 使用 cuebank-video-workflow，调用 cuebank_workbench 打开工作台，给我可点击的本机链接。
+
+点击链接即可编辑。页面和当前会话中的 MCP 工具共用项目数据。会话结束后链接可能失效，重新调用 `cuebank_workbench` 即可。需要英文界面时，在链接末尾加 `?lang=en`。
+
+<details>
+<summary>只启动浏览器界面，或卸载 Codex 插件</summary>
+
+在解压根目录运行以下命令可以单独启动页面，按 Ctrl+C 停止。避免与其他正在写入相同项目的会话并行使用。
+
+```sh
+node plugins/cuebank/adapters/codex/server.mjs --web
+```
+
+使用 `codex plugin remove cuebank@cuebank-local` 卸载插件。项目数据独立存放。
+
+</details>
+
+## 第一个项目
+
+1. 在 **模式** 中选择「MV动画原创」，新建项目「末班车」。可以先建空项目，也可以直接选择音频并导入带时间戳的 LRC 歌词。
+2. 让 Agent 先读项目，再写入一个短片段。例如下面这条请求。
+
+   > 使用 cuebank-video-workflow，找到已有项目「末班车」。读取当前模式和前 8 秒的记录，保留已有内容。用“雨停前的最后一班车”为主题，给出两套镜头方案，等我选定后再写入段落、素材、画面和动作四条轨道。
+
+3. 在时间轴中选中记录，调整起止时间和描述。给需要重写的镜头添加批注，再让 Agent 只处理这些批注。音频轨可作为画面切换的时间参考。
+4. 在项目菜单中导出 ZIP 备份。切换默认模式只影响新项目，已有项目保留原来的模式绑定。
+
+## 两种内置模式
+
+| 模式 | 输入和交付 | 审核 |
+| --- | --- | --- |
+| **MV动画原创**（初始默认） | 以音频和歌词构思原创视觉事件，写成完整的纯文字分镜 | 12 项标准；创意、音乐与歌词、叙事与视点、美术与构图、动画表演与道具、摄影与剪辑，共 6 席 |
+| **音乐MV解析模式** | 按参考片逐镜取证，写出不依赖原画的文字时间轴 | 7 项标准，0 个固定席位；附结构检查和盲读文本导出脚本 |
+
+两种模式都写四条人工轨：**段落**讲述事件和视点，**素材**定义视觉组件，**画面**组织空间，**动作**描述镜内变化和跨镜衔接。歌词和系统音频轨不占人工轨。模式本身不附歌曲、视频、项目、咨询历史或预选的付费模型。
+
+两种预设的交付要求是纯文字。工作台本身仍支持自定义轨道、项目附件、图像/音频/视频片段、代码片段、工作目录、外部成片预览和人工批注。请按所选模式的规则使用；提交成片是复制并登记外部文件，不是调用渲染器。
+
+### 可以给 Agent 的请求
+
+- 原创：`使用当前 MV动画原创 模式，为指定项目读取音频与歌词。先比较两个不同的创意方向，再写段落、素材、画面和动作，最后分开报告结构审计与盲读结果。`
+- 解析：`使用当前 音乐MV解析模式，按我提供的参考片逐镜核对与拆解，保留整曲音频和歌词，只写文字时间轴，不挂载原画。`
+
+解析预设提及的 `video_probe`、`video_storyboard`、`video_zoom` 需由宿主的视频观察工具提供，并非此包的工具。盲读须另有独立读者或宿主子 Agent。缺少观察、试听或评审条件时应标为未核，不要宣称通过。解析脚本仅需 Python 3 标准库。`cuebank_mode` 返回该模式的 `scriptsPath`，可在该目录执行：
+
+```sh
+python -X utf8 audit.py "<项目目录>/project.json" --summary
+python -X utf8 blind.py "<项目目录>/project.json" "<新输出路径>/story.txt" --story-only
+python -X utf8 blind.py "<项目目录>/project.json" "<新输出路径>/tracks.txt"
+```
+
+请事先创建输出目录，盲读脚本不覆盖已有文件；对第三方导入的模式，执行脚本前自行检查内容。
+
+## 时间轴与音频
+
+上传主音频后，内建音频轨在**同一行**叠加节拍标记和低频能量曲线。点击查看点的时间、强弱或数值及 ID。节拍是声音起始事件的强弱标记，不是恒定 BPM；低频值是约 125 Hz 低通后的线性 RMS（0–1），以每 100 ms 的窗口左端作为时间。两类点均为只读，分别用独立 ID 关联。数值不能代替实际试听。
+
+`cuebank_read` 项目概要不展开全曲采样点。例：仅取第 1–2 秒的音频数据，不含 2 秒处的点：
+
+```json
+{"mode":"segment","projectId":"<项目 ID>","startMs":1000,"endMs":2000,"includeTracks":["音频"]}
+```
+
+返回 `audioPath`、`beats[{id,timeMs,strong}]` 与 `lowEnergy[{id,timeMs,value}]` 等字段。可以用 `mode: "record"` 回查点，或把点的 ID 写入普通记录的 `referenceRecordIds`。`cuebank_attach` 和 `cuebank_update` 支持 1–500 项同项目批次和 `expectedRevision` 并发保护；新增批次可用 `$key` 引用前面的记录。
+
+## Agent 工具
+
+| 功能 | 工具 |
+| --- | --- |
+| 打开本机工作台（仅 Codex） | `cuebank_workbench` |
+| 读取与创建模式 | `cuebank_mode`、`cuebank_create_mode` |
+| 项目管理 | `cuebank_create_project`、`cuebank_read`、`cuebank_delete_project` |
+| 添加与修改记录 | `cuebank_attach`、`cuebank_update` |
+| 咨询与交付 | `cuebank_consult_design`、`cuebank_submit_render` |
+
+两个平台都提供 `cuebank-video-workflow` 和 `create-cuebank-mode` 两项 Skill，分别用于项目制作和自定义模式。
+
+## 专家咨询
+
+Codex 的日常编辑、音频分析和 Agent 写入无需安装 DSH。原版专家咨询使用 DSH 的独立运行库和自行配置的模型，不使用 Codex 订阅。已有可解析 @deepseek-ai/dsh-llm 等模块的安装目录可设置 DSH_INSTALL_DIR。否则用 Node 24.9+ 在解压目录执行以下 PowerShell 命令，安装到专用目录，npm ci 会重建该目录下的 node_modules。
+
+```powershell
+$target = Join-Path $HOME '.cuebank-experts'
+New-Item -ItemType Directory -Force $target | Out-Null
+Copy-Item ./experts/package*.json $target
+npm.cmd ci --prefix $target --ignore-scripts --no-audit --no-fund
+```
+
+安装后重启 Codex。DSH 用户可直接使用宿主提供的兼容运行库。
+
+要使用专家，在设置中配置自己信任的供应商和模型，再在模式中为席位选择模型。先用 `action: "info"` 查询实际席位，`discuss` 和 `final_review` 均须显式选择 `targetAdvisorIds`。正式评审需制作端先自审并传入 `expectedRevision` 和 `productionApproved: true`，结论仅对应所选席位与该版本，不替代隔离盲读。
+
+咨询可能将项目文本、路径、批注和符合条件的图片交给你选择的供应商，并可能计费。席位的轨道范围是审核职责，**不是数据隔离边界**。音频仅通过显式 `audio` 发送，单次最多 8 个项目内 WAV/MP3，合计不超过 10 秒和 10 MiB。请先确认版权、隐私和使用授权。
+
+## 数据与迁移
+
+| 平台 | 默认数据目录 | 自定义目录 |
+| --- | --- | --- |
+| DSH | `~/.dsh-cuebank-open` | `DSH_CUEBANK_OPEN_DATA_DIR` 或插件配置 `dataDir` |
+| Codex | `~/.cuebank-codex` | `CUEBANK_CODEX_DATA_DIR` |
+
+两个平台默认分开保存数据。跨平台迁移时，在源工作台导出项目和自定义模式 ZIP，在目标工作台先导入模式、再导入项目。不要让多个进程同时写入同一个项目。升级前请备份数据，尤其是从旧版 DSH 插件迁移时。
+
+## 从源码构建
+
+开发需要 Node.js 22+、npm、Python 3、FFmpeg 和 FFprobe。在仓库根目录执行以下命令。
+
+```sh
+npm ci --prefix adapters/codex
+npm test
+npm run test:codex
+npm run release
+```
+
+`npm test` 验证核心逻辑和 DSH 注册。接下来的 Codex 测试构建插件，并通过 MCP 和本机页面 API 交叉读写临时项目。最终产物为 `downloads/Cuebank-DSH-Codex.zip`。如果系统的 Python 命令为 `python3`，最后一步可用 `python3 release.py`。
+
+- `src/core/` 管理项目、模式、音频和归档，`src/design/` 负责专家会话。
+- `src/index.js` 提供共享运行时和 DSH 注册入口，`src/client.js` 实现工作台，`adapters/codex/` 提供 MCP 服务和浏览器适配。
+- `seed/` 保存两种内置模式，`skills/` 提供工作流说明。
+- 可选测试 `npm run test:runtime` 使用模拟模型，需要设置 `DSH_INSTALL_DIR`。可用 `npm ci --prefix adapters/experts --ignore-scripts` 安装依赖，再将变量指向 `adapters/experts` 的绝对路径。
+
+## 许可
+
+Cuebank 采用 [Apache License 2.0](LICENSE)。通用包中打包的第三方组件保留各自的许可证，详见解压后的 `plugins/cuebank/THIRD-PARTY-NOTICES.txt`。

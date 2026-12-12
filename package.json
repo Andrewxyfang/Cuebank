@@ -1,0 +1,49 @@
+{
+  "name": "dsh-cuebank-open",
+  "version": "0.8.61-open.4",
+  "license": "Apache-2.0",
+  "repository": "github:Andrewxyfang/Cuebank",
+  "private": true,
+  "type": "module",
+  "description": "Cuebank: reusable design modes, music timelines and independent design reviews for DSH and Codex.",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./src/client.js",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "LICENSE",
+    "docs/workbench.png",
+    "index.js",
+    "src/",
+    "seed/",
+    "skills/",
+    "icon.svg",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  },
+  "scripts": {
+    "release": "python release.py",
+    "test": "node --test tests/test-*.mjs",
+    "test:runtime": "node tests/expert-runtime-test.mjs",
+    "build:codex": "node adapters/codex/build.mjs",
+    "test:codex": "npm run build:codex && node adapters/codex/test.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

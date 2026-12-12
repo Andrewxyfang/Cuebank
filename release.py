@@ -1,0 +1,32 @@
+"""Build one clean marketplace ZIP with a dual-host plugin directory."""
+import json
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+
+root = Path(__file__).resolve().parent
+version = json.loads((root / "package.json").read_text(encoding="utf8"))["version"]
+output = root / "downloads" / "Cuebank-DSH-Codex.zip"
+output.parent.mkdir(exist_ok=True)
+with tempfile.TemporaryDirectory(dir=root) as tmp:
+    folder = Path(tmp)
+    subprocess.run(["node", "adapters/codex/build.mjs"], cwd=root, check=True,
+                   env=dict(os.environ, CUEBANK_BUILD_DIR=folder.as_posix()))
+    archive = folder / output.name
+    files = sorted(p for p in folder.rglob("*") if p.is_file())
+    with ZipFile(archive, "w", ZIP_DEFLATED) as z:
+        for path in files:
+            z.write(path, path.relative_to(folder))
+    with ZipFile(archive) as z:
+        if z.testzip():
+            raise ValueError("Invalid archive")
+        z.getinfo(".agents/plugins/marketplace.json")
+        z.getinfo("LICENSE")
+        z.getinfo("plugins/cuebank/LICENSE")
+        for name in ("package.json", "cordis.patch.yml", "index.js", "src/client.js",
+                     ".codex-plugin/plugin.json", ".mcp.json", "adapters/codex/server.mjs"):
+            z.getinfo("plugins/cuebank/" + name)
+    archive.replace(output)
+print(version, output)

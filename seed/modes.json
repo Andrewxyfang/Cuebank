@@ -1,0 +1,13 @@
+{
+  "defaultModeId": "8e08bcbb-fef4-489a-baa7-3fa23172d353",
+  "modes": [
+    {
+      "id": "0ab6ac62-8898-4629-af90-2047a56f1e92",
+      "title": "音乐MV解析模式"
+    },
+    {
+      "id": "8e08bcbb-fef4-489a-baa7-3fa23172d353",
+      "title": "MV动画原创"
+    }
+  ]
+}

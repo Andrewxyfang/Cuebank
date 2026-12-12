@@ -1,0 +1,27 @@
+# Output and tooling
+node_modules/
+coverage/
+dist/
+*.tgz
+*.zip
+!/downloads/Cuebank-DSH-Codex.zip
+*.log
+.DS_Store
+Thumbs.db
+__pycache__/
+*.py[cod]
+
+# Local configuration and Cuebank runtime state
+.env
+.env.*
+.credentials.yaml
+*.pem
+*.key
+.dsh-cuebank-open/
+.cuebank-codex/
+.cuebank-experts/
+/data/
+/projects/
+/expert-models/
+/modes/
+/backups/

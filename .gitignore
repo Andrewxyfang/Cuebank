@@ -4,7 +4,6 @@ coverage/
 dist/
 *.tgz
 *.zip
-!/downloads/Cuebank-DSH-Codex.zip
 *.log
 .DS_Store
 Thumbs.db

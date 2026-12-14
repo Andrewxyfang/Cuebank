@@ -1,6 +1,6 @@
 {
   "name": "dsh-cuebank-open",
-  "version": "0.8.61-open.5",
+  "version": "0.8.61-open.8",
   "license": "Apache-2.0",
   "repository": "github:Andrewxyfang/Cuebank",
   "private": true,
@@ -38,7 +38,7 @@
   },
   "scripts": {
     "release": "python release.py",
-    "test": "node --test tests/test-*.mjs",
+    "test": "node --test --test-concurrency=2 tests/test-*.mjs",
     "test:runtime": "node tests/expert-runtime-test.mjs",
     "build:codex": "node adapters/codex/build.mjs",
     "test:codex": "npm run build:codex && node adapters/codex/test.mjs"

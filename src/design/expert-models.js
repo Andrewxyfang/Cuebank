@@ -2,9 +2,8 @@ import {testExpertModel} from './expert-probe.js';
 import {EXPERT_AUDIO,streamExpertAudio} from './expert-media.js';
 import {randomUUID} from 'node:crypto';
 import {lstat, mkdir, readFile} from 'node:fs/promises';
-import {createRequire} from 'node:module';
+import {expertLoader} from './expert-loader.js';
 import {join, resolve} from 'node:path';
-import {pathToFileURL} from 'node:url';
 
 const TYPE = 'openai-compatible';
 const legacyProviderId = /^cuebank-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -334,12 +333,11 @@ function safeFailure(failure, knownCodes) {
 }
 
 /** Cuebank's provider registry and a private DSH LLM/attachment composition. */
-export function createExpertModels({directory, installDir = process.env.DSH_INSTALL_DIR}) {
+export function createExpertModels({directory, installDir}) {
   directory = resolve(directory);
   const filename = join(directory, 'providers.json');
   const credentialPath = join(directory, '.credentials.yaml');
-  const requireDsh = installDir ? createRequire(join(installDir, 'package.json')) : createRequire(import.meta.url);
-  const load = async name => import(pathToFileURL(requireDsh.resolve(`@deepseek-ai/${name}`)).href);
+  const load = expertLoader(installDir);
   let lifetime;
   let closed = false;
   let closing;

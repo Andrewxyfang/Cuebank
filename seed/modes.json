@@ -3,11 +3,13 @@
   "modes": [
     {
       "id": "0ab6ac62-8898-4629-af90-2047a56f1e92",
-      "title": "音乐MV解析模式"
+      "title": "视频解析",
+      "upgradeFrom": "3703a1393f7e8946ed52e8d2c7ba0d01c637f7766f2b96216d3b503ffd886f14"
     },
     {
       "id": "8e08bcbb-fef4-489a-baa7-3fa23172d353",
-      "title": "MV动画原创"
+      "title": "MV动画原创",
+      "upgradeFrom": "ae0be7470c0d035deaabf2cf26534a5263c19ca9106d47d47b21a8f27321c3bc"
     }
   ]
 }

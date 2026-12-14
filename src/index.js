@@ -1,5 +1,5 @@
 import {constants,createReadStream,readFileSync} from 'node:fs';
-import {mkdir,open,realpath,stat} from 'node:fs/promises';
+import {mkdir,open,readFile,realpath,stat} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {CuebankModes} from './core/modes.js';
 import {injectedModeSkill,modeSkillViews} from './core/mode-skill.js';
@@ -158,19 +158,21 @@ function deleteProject(store,args,design) {
 export function definitions(store,modes,design) {
   const writes=fn=>async args=>{await defaultMode(modes);return fn(args);};
   const workflowTools=modes?[{
-    name:'cuebank_mode',description:'开始制作前读取制作端 Skill、可选参考引擎入口和共享参考。modeId 可读取指定模式。设计咨询独立读取设计端 Skill。',
+    name:'cuebank_mode',description:'开始制作前读取制作端 Skill、参考代码副本路径与用途、旧版引擎入口和共享参考。modeId 可读取指定模式。设计咨询独立读取设计端 Skill。',
     parameters:shape({modeId:string}),
     execute:async ({modeId})=>{
       const mode=modeId?await modes.read(modeId):await defaultMode(modes);
       const directory=modes.modeDir(mode.id);
-      const {designSkill,...metadata}=mode;
+      const {designSkill,referenceCodes,...metadata}=mode;
+      // Keep the file browser's listing out of the model context.
+      if(referenceCodes?.length)metadata.referenceCodes=referenceCodes.map(({files,...entry})=>entry);
        return {...metadata,skill:injectedModeSkill(mode),directory,scriptsPath:path.join(directory,'scripts')};
     },
   },{
-    name:'cuebank_create_mode',description:'创建 Cuebank 模式。制作 Skill 可用正文或本机文件。designAdvisors 定义模式的咨询席位及各自职责、轨道、Skill 和模型。enginePath 登记引擎入口。',
-    parameters:shape({title,skill:{...string,description:'UTF-8 Markdown 正文。'},skillPath:{...string,description:'本机制作端 Markdown 文件的绝对路径。'},enginePath:string,tracks:{type:'array',items:shape({name:string,granularity:string,description:string},['name','granularity','description'])},reviewStandards:{type:'array',items:shape({name:string,description:string},['name','description'])},productionInjection:shape({trackNames:{type:'array',items:string},standardNames:{type:'array',items:string}},['trackNames','standardNames']),designAdvisors:{type:'array',maxItems:8,items:shape({description:string,tracks:{type:'array',items:string},skill:string,injectTrackNames:{type:'array',items:string},injectStandardNames:{type:'array',items:string},modelOverride:{oneOf:[{type:'null'},shape({provider:string,model:string},['provider','model'])]}},['description','tracks','skill'])}},['title']),
-    execute:async ({title,skill,skillPath,enginePath,tracks,reviewStandards,productionInjection,designAdvisors})=>{
-      const mode=await modes.create({title,skillText:skill,skillPath,enginePath,tracks,reviewStandards,productionInjection,designAdvisors});
+    name:'cuebank_create_mode',description:'创建 Cuebank 模式。制作 Skill 可用正文或本机文件。designAdvisors 定义模式的咨询席位及各自职责、轨道、Skill 和模型。referenceCodes 复制并持久化参考代码，enginePath 仅兼容旧版入口。',
+    parameters:shape({title,skill:{...string,description:'UTF-8 Markdown 正文。'},skillPath:{...string,description:'本机制作端 Markdown 文件的绝对路径。'},enginePath:string,referenceCodes:{type:'array',maxItems:32,description:'把指定文件或目录复制进模式。只传用户明确指定的本机绝对路径及用途说明。',items:shape({sourcePath:{...string,minLength:1},description:{...string,minLength:1,maxLength:2000}},['sourcePath','description'])},tracks:{type:'array',items:shape({name:string,granularity:string,description:string},['name','granularity','description'])},reviewStandards:{type:'array',items:shape({name:string,description:string},['name','description'])},productionInjection:shape({trackNames:{type:'array',items:string},standardNames:{type:'array',items:string}},['trackNames','standardNames']),designAdvisors:{type:'array',maxItems:8,items:shape({description:string,tracks:{type:'array',items:string},skill:string,injectTrackNames:{type:'array',items:string},injectStandardNames:{type:'array',items:string},modelOverride:{oneOf:[{type:'null'},shape({provider:string,model:string},['provider','model'])]}},['description','tracks','skill'])}},['title']),
+    execute:async ({title,skill,skillPath,enginePath,referenceCodes,tracks,reviewStandards,productionInjection,designAdvisors})=>{
+      const mode=await modes.create({title,skillText:skill,skillPath,enginePath,referenceCodes,tracks,reviewStandards,productionInjection,designAdvisors});
       return {id:mode.id,title:mode.title};
     },
   }]:[];
@@ -362,6 +364,13 @@ export function handler(store,getOrigin,modes,design,expertModels) {
       const readReferenceTimeline=()=>readModeReference(modes,modeId,entityId);
       if(modeId&&!modes)throw new CuebankError('模式参考库未启用',404);
       if (req.method==='GET'||req.method==='HEAD') {
+        if(op==='project-timeline.png'){
+          const png=await readFile(new URL('./assets/project-timeline.png',import.meta.url));
+          res.setHeader('Content-Type','image/png');
+          res.setHeader('Content-Length',png.length);
+          res.setHeader('Cache-Control','private, max-age=3600');
+          return res.end(req.method==='HEAD'?undefined:png);
+        }
         if(design&&(op==='design-media'||op==='design-trace-media'||op==='design-audio')) {
           const readIndex=key=>{
             const value=url.searchParams.get(key);
@@ -395,7 +404,7 @@ export function handler(store,getOrigin,modes,design,expertModels) {
             const archive=op==='export-project'?await store.withProjectLock(entityId,async()=>{
               await store.ensurePortable(entityId);
               return exportArchive(store.dir(entityId));
-            }):await exportArchive(modes.modeDir((await modes.read(entityId)).id));
+            }):await modes.exportArchive(entityId);
             try {
               res.setHeader('Content-Disposition',`attachment; filename="cuebank-${op.slice(7)}-${entityId}.zip"`);
               return await streamMedia(req,res,{file:archive.path,size:archive.size,type:'application/zip'});
@@ -525,7 +534,7 @@ export function handler(store,getOrigin,modes,design,expertModels) {
       }
       if (op==='modes'||op==='update-mode') {
          const create=op==='modes', key=create?'title':'modeId';
-         checkFields(args,[key,...(create?[]:['title']),'skill','skillPath','designSkill','designSkillPath','enginePath','tracks','reviewStandards','productionInjection','designAdvisors'],[key]);
+         checkFields(args,[key,...(create?[]:['title']),'skill','skillPath','designSkill','designSkillPath','enginePath','referenceCodes','tracks','reviewStandards','productionInjection','designAdvisors'],[key]);
          const {skill,modeId,designSkill,designSkillPath,...input}=args;
           if(designSkill!==undefined)input.designSkill=designSkill;
           if(designSkillPath!==undefined)input.designSkillPath=designSkillPath;

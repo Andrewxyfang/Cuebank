@@ -40,5 +40,6 @@ if __name__=='__main__':
     data=json.loads(args.src.read_text(encoding='utf-8-sig'))
     lines=packet(data)
     if args.story_only:
-        lines=(f"{m['startMs']}–{m['endMs']} ms {m['description']}" for m in sorted(data['marks'],key=lambda m:m['startMs']) if m['kind']=='段落')
+        lines=[f"版本 {data['revision']}  总长 {data['durationMs']} ms。"]
+        lines.extend(f"{m['startMs']}–{m['endMs']} ms {m['description']}" for m in sorted(data['marks'],key=lambda m:m['startMs']) if m['kind']=='段落')
     with args.dst.open('x',encoding='utf-8') as out: out.write('\n'.join(lines)+'\n')

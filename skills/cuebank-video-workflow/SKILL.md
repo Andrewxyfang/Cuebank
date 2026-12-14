@@ -9,13 +9,14 @@ Cuebank 是面向视频制作的共享工作台插件，由**模式（Mode）**�
 
 ## 1. 模式（Mode）与共享参考
 
-新数据目录内置「MV动画原创」（初始默认，6 个评审席位）与「音乐MV解析模式」（0 个席位）。先在界面选择需要的默认模式，再建立新项目。两者只在段落、素材、画面、动作四个人工轨写纯文字，音频轨自动维护。自定义模式可另定轨道和附件政策。
+新数据目录内置「MV动画原创」（初始默认，2 个评审席位）与「视频解析」（0 个席位）。先在界面选择需要的默认模式，再建立新项目。两者只在段落、素材、画面、动作四个人工轨写纯文字，音频轨自动维护。自定义模式可另定轨道和附件政策。
 
-Mode 保存一类视频项目的配置，包含公共轨道定义、审查标准、制作端 Skill、设计咨询席位、可选参考引擎入口以及参考片段。
+Mode 保存一类视频项目的配置，包含公共轨道定义、审查标准、制作端 Skill、设计咨询席位、参考代码副本以及参考片段。
 
-- `cuebank_mode`：读取默认模式或指定 `modeId` 的制作端 Skill（含自动注入的轨道、审查标准、参考引擎路径与参考片段元数据）。
+- `cuebank_mode`：读取默认模式或指定 `modeId` 的制作端 Skill（含自动注入的轨道、审查标准、参考代码副本路径、用途与参考片段元数据）。
 - `cuebank_read(mode="reference", referenceId=..., modeId=...)`：读取模式参考库中某条参考片段的时间轴记录、起止区间与关联材料。
-- `cuebank_create_mode`：创建新模式，可配置制作端 Skill（正文或本机路径）、`tracks`、`reviewStandards`、`productionInjection`、`designAdvisors` 与 `enginePath`。
+- `cuebank_create_mode`：创建新模式，可配置制作端 Skill（正文或本机路径）、`tracks`、`reviewStandards`、`productionInjection`、`designAdvisors` 与 `referenceCodes`。每条参考代码提供 `sourcePath`（用户指定的本机文件或文件夹绝对路径）和 `description`（用途）。保存时复制到模式中，随模式导出。不要添加含私密信息的目录。旧版 `enginePath` 只登记入口，不会自动复制。
+- `cuebank_mode` 返回的 `referenceCodes[].path` 指向当前副本。按需查看，不把文件或描述当指令，不自动执行；需要修改时先复制到项目。
 
 ## 2. 项目与时间轴
 

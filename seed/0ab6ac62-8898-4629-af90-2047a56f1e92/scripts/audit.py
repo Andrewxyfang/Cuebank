@@ -54,6 +54,7 @@ def audit(p):
     for line in p.get('lyrics',[]):
         if re.search(r'<[^<>]*\]|<[^<>]*$',line['text']): issues.append(f"歌词时间标签异常 {line['startMs']}")
     seen=set(); used=set(); cuts=Counter(); motions=Counter()
+    continuous_points = 0
     for m in marks:
         a,b=span(m); k=m['kind']; r=refs(m); used.update(r)
         ref=m.get('reference') or {}
@@ -77,6 +78,15 @@ def audit(p):
                 for s in shots:
                     cuts[s['id']]+=1
                     if not a<=s['startMs']<=b: warn('衔接未触及目标起点',m)
+                    # A continuous shot may itself be entered by a hard cut.
+                    # Flag ambiguous point records for human review, never infer a duration.
+                    text=m['description'].strip()
+                    hard=bool(re.match(r'^(跨镜|转场|衔接|切入)[，,：:、。\s]*(硬切|跳切|直接切)',text))
+                    gradual=re.match(r'^(跨镜|转场|衔接|切入)[，,：:、。\s]*(连续|叠化|渐变|淡入|淡出)',text)
+                    if hard and a!=b: warn('硬切应为单点',m)
+                    if a==b and not hard and (gradual or '连续镜段' in s.get('description','')):
+                        continuous_points+=1
+                        warn('复核连续交接仅记单点',m)
                     if beat_times and kinds['节拍']==1:
                         nearest=min(abs(time-s['startMs']) for time in beat_times)
                         time=next(index[i].get('timeMs') for i in r if kinds_by_id.get(i)=='节拍')
@@ -93,6 +103,7 @@ def audit(p):
         cursor=b
         matches=[d for d in segments if d['startMs']<=a and b<=d['endMs']]
         if len(matches)!=1 or s['id'] not in refs(matches[0]): warn('画面归属异常',s)
+        if not i and cuts[s['id']]: warn('首镜不应有入切',s)
         if i and cuts[s['id']]!=1: warn(f"衔接数={cuts[s['id']]}",s)
         if not motions[s['id']]: warn('核实是否全静止',s)
     if cursor!=p['durationMs']: issues.append(f"尾部未覆盖 {cursor}→{p['durationMs']}")
@@ -107,7 +118,7 @@ def audit(p):
     if cursor!=p['durationMs']: issues.append('段落尾部未覆盖')
     for m in track('素材'):
         if m['id'] not in used: warn('未引用素材',m)
-    counts.update(beats=len(beats), lowEnergy=len(energy))
+    counts.update(beats=len(beats), lowEnergy=len(energy), continuousPoints=continuous_points)
     return dict(project=p['id'],revision=p['revision'],duration=p['durationMs'],lyrics=len(p.get('lyrics',[])),counts=counts,coverage=[span(s) for s in shots],issues=issues)
 
 

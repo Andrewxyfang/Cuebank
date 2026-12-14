@@ -2,10 +2,13 @@ import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { withProcessLock } from './process-lock.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { CuebankError } from './store.js';
+import { exportArchive } from './archive.js';
+import { codeManifest, codeViews, saveCodes } from './reference-code.js';
 import { audioMark,rangePoints } from './audio-points.js';
 import { ffmpegExecutable } from './ffmpeg.js';
 
@@ -120,6 +123,7 @@ function normalizeModeContent(value, { existingAdvisors } = {}) {
     designSkill: value.designSkill == null ? null : checkedSkill(value.designSkill, '设计端 Skill'),
     // A ZIP can contain a reference to a different host. Cuebank never accesses it on import.
     enginePath: value.enginePath == null ? null : text(value.enginePath, '参考引擎位置', 4096),
+    referenceCodes: codeManifest(value.referenceCodes),
     tracks,
     reviewStandards,
     productionInjection: {
@@ -528,6 +532,46 @@ async function validateTimeline(directory, reference, timeline) {
   }
 }
 
+// Identify the shipped .5/.6 presets by their actual contents, never by ID alone.
+// A local model binding is a preference, not an edit to the role definition.
+export function presetFingerprint(title, content, scripts) {
+  const { skill, tracks, reviewStandards, productionInjection, designAdvisors } = content;
+  const seats = designAdvisors.map(({ modelOverride, ...seat }) => seat);
+  const json = JSON.stringify([title, skill, tracks, reviewStandards, productionInjection, seats, scripts],
+    (_, value) => typeof value === 'string' ? value.replace(/\r\n/g, '\n')
+      : object(value) ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+  return createHash('sha256').update(json).digest('hex');
+}
+
+async function matchingPreset(directory, id, digest) {
+  try {
+    await entry(directory, 'directory');
+    const meta = modeMetadata(await readJson(path.join(directory, 'mode.json')), id);
+    if (!meta.builtIn) return;
+    const content = await readModeContent(directory);
+    if (content.enginePath || content.designSkill || content.referenceCodes.length ||
+        (content.title !== undefined && content.title !== meta.title)) return;
+    const expected = ['mode.json', modeContentFile, 'SKILL.md', 'scripts', 'references'];
+    if ((await fs.readdir(directory)).some(name => !expected.includes(name))) return;
+    const refs = path.join(directory, 'references');
+    await entry(refs, 'directory');
+    if ((await fs.readdir(refs)).length) return;
+    if (await readText(path.join(directory, 'SKILL.md'), skillLimit) !== content.skill) return;
+    const folder = path.join(directory, 'scripts');
+    await entry(folder, 'directory');
+    const scripts = Object.create(null);
+    // The old packages shipped only flat text scripts. Never traverse custom trees.
+    for (const item of await fs.readdir(folder, { withFileTypes:true })) {
+      if (!item.isFile() || !item.name.endsWith('.py')) return;
+      scripts[item.name] = await readText(path.join(folder, item.name), skillLimit);
+    }
+    if (presetFingerprint(meta.title, content, scripts) === digest) return { meta, content };
+  } catch (error) {
+    // A damaged or incomplete user mode must not prevent other modes from opening.
+    if (!(error instanceof CuebankError) && error.code !== 'ENOENT') throw error;
+  }
+}
+
 export class CuebankModes {
   constructor(root, { seedPath = bundledSeed, ffmpeg = ffmpegExecutable('ffmpeg') } = {}) {
     this.root = path.resolve(root);
@@ -558,9 +602,15 @@ export class CuebankModes {
 
   async bootstrap() {
     await ensureDirectory(this.modesRoot);
+    if (!this.seedPath) return;
+    return withProcessLock(this.root, 'modes', () => this.installPresets());
+  }
+
+  async installPresets() {
     // The completion marker outlives trash cleanup. On interruption, resume only missing modes.
     const complete = path.join(this.modesRoot, '.seeded');
-    if (!this.seedPath || await statEntry(complete)) return;
+    const seeded = Boolean(await statEntry(complete));
+    if (seeded && !await statEntry(path.join(this.seedPath, 'modes.json'))) return;
     await entry(this.seedPath, 'directory');
     const { modes, defaultModeId } = await readJson(path.join(this.seedPath, 'modes.json')) ?? {};
     if (!Array.isArray(modes) || !modes.every(mode => validModeId(mode?.id))) invalid('内置模式清单无效', 409);
@@ -572,16 +622,36 @@ export class CuebankModes {
       archived = await fs.readdir(this.trashRoot);
     }
     const existing = await fs.readdir(this.modesRoot);
-    const initializeDefault = !archived.length &&
+    const initializeDefault = !seeded && !archived.length &&
       !existing.some(name => name === '.default.json' || (validModeId(name) && !ids.has(name)));
-    for (const { id, title } of modes) {
+    for (const { id, title, upgradeFrom } of modes) {
       const destination = this.modeDir(id);
-      if (await statEntry(destination) || archived.some(name => name.startsWith(`${id}-`))) continue;
+      const pending = path.join(this.modesRoot, `.upgrading-${id}`);
+      // Restore an interrupted swap, or archive the old mode if the new one is live.
+      if (await statEntry(pending)) {
+        await entry(pending, 'directory');
+        modeMetadata(await readJson(path.join(pending, 'mode.json')), id);
+        await fs.rename(pending, await statEntry(destination) ? this.backupPath(id) : destination);
+      }
+      let previous;
+      if (await statEntry(destination)) {
+        if (!upgradeFrom) continue;
+        previous = await matchingPreset(destination, id, upgradeFrom);
+        if (!previous) continue;
+      } else if (seeded || archived.some(name => name.startsWith(`${id}-`))) continue;
       const source = await insideFile(this.seedPath, id, 'directory');
       const config = await readJson(path.join(source, 'config.json'));
       const skill = await readText(path.join(source, 'SKILL.md'), skillLimit);
       const scripts = path.join(source, 'scripts');
       checkAudioTrackNames(config.tracks);
+      if (previous) {
+        const bindings = new Map(previous.content.designAdvisors.map(row => [row.id, row.modelOverride]));
+        config.designAdvisors = config.designAdvisors.map(row => ({ ...row, modelOverride: bindings.get(row.id) ?? null }));
+        await this.writeMode({ ...previous.meta, title: text(title, '模式名称', 120) },
+          { ...config, skill }, await statEntry(scripts) ? scripts : undefined, undefined, pending);
+        await fs.rename(pending, this.backupPath(id));
+        continue;
+      }
       try {
         await this.writeMode({ schema, id, title: text(title, '模式名称', 120), createdAt: new Date().toISOString(), builtIn: true },
           { ...config, skill }, await statEntry(scripts) ? scripts : undefined);
@@ -595,47 +665,59 @@ export class CuebankModes {
     if (initializeDefault && (await this.modeSummary(defaultModeId)).builtIn) {
       await this.saveDefault(defaultModeId, { ifAbsent: true });
     }
-    await fs.writeFile(complete, '', { flag: 'wx' }).catch(error => {
+    if (!seeded) await fs.writeFile(complete, '', { flag: 'wx' }).catch(error => {
       if (error.code !== 'EEXIST') throw error;
     });
   }
 
+  backupPath(id) {
+    return path.join(this.modesRoot, `.backup-${id}-${randomUUID()}`);
+  }
+
   async mutate(task) {
     await this.init();
-    const next = (this.pending ?? Promise.resolve()).catch(() => {}).then(task);
+    const next = (this.pending ?? Promise.resolve()).catch(() => {}).then(() => withProcessLock(this.root, 'modes', task));
     this.pending = next;
     return next;
   }
 
-  async stage(prefix, destination, populate) {
+  async stage(prefix, destination, populate, pending) {
     const stage = await fs.mkdtemp(path.join(this.modesRoot, `.${prefix}-`));
     try {
       const content = path.join(stage, 'content');
       const result = await populate(content);
-      if (await statEntry(destination)) invalid('该 ID 已经存在', 409);
-      await fs.rename(content, destination);
+      if (pending) await fs.rename(destination, pending);
+      else if (await statEntry(destination)) invalid('该 ID 已经存在', 409);
+      try { await fs.rename(content, destination); }
+      catch (error) {
+        if (pending) await fs.rename(pending, destination);
+        throw error;
+      }
       return result;
     } finally {
       await fs.rm(stage, { recursive: true, force: true });
     }
   }
 
-  async writeMode(mode, input, scripts) {
+  async writeMode(mode, input, scripts, codeInput, pending) {
     const content = normalizeModeContent(input);
     return this.stage('mode', this.modeDir(mode.id), async directory => {
       await fs.mkdir(directory);
       await writeJson(path.join(directory, 'mode.json'), mode);
       await fs.writeFile(path.join(directory, 'SKILL.md'), content.skill, { flag: 'wx' });
-      await writeJson(path.join(directory, modeContentFile), content);
       if (scripts) await copyTree(scripts, path.join(directory, 'scripts'));
       else await fs.mkdir(path.join(directory, 'scripts'));
       await fs.mkdir(path.join(directory, 'references'));
-      return { ...mode, ...content, references: [] };
-    });
+      return saveCodes(directory, [], codeInput, async manifest => {
+        const referenceCodes = await codeViews(directory, manifest, this.modeDir(mode.id));
+        await writeJson(path.join(directory, modeContentFile), { ...content, referenceCodes: manifest });
+        return { ...mode, ...content, referenceCodes, references: [] };
+      });
+    }, pending);
   }
 
   create({ title, skillPath, skillText, scriptsPath, designSkill, designSkillPath, enginePath,
-    tracks, reviewStandards, productionInjection, designAdvisors } = {}) {
+    tracks, reviewStandards, productionInjection, designAdvisors, referenceCodes } = {}) {
     return this.mutate(async () => {
       checkAudioTrackNames(tracks);
       const skill = await resolveSkill(skillText, skillPath, '制作端 Skill');
@@ -645,12 +727,12 @@ export class CuebankModes {
       const engine = enginePath == null ? null : absoluteLocal(text(enginePath, '参考引擎位置', 4096));
       const mode = { schema, id: randomUUID(), title: text(title, '模式名称', 120), createdAt: new Date().toISOString() };
       return this.writeMode(mode, { skill, designSkill: design, enginePath: engine, tracks, reviewStandards,
-        productionInjection, designAdvisors }, scriptsPath === undefined ? undefined : absoluteLocal(scriptsPath));
+        productionInjection, designAdvisors }, scriptsPath === undefined ? undefined : absoluteLocal(scriptsPath), referenceCodes);
     });
   }
 
   update(modeId, { title, skillPath, skillText, designSkill, designSkillPath, enginePath,
-    tracks, reviewStandards, productionInjection, designAdvisors } = {}) {
+    tracks, reviewStandards, productionInjection, designAdvisors, referenceCodes } = {}) {
     return this.mutate(async () => {
       const mode = await this.modeSummary(modeId);
       const directory = this.modeDir(modeId);
@@ -672,15 +754,21 @@ export class CuebankModes {
         designAdvisors: designAdvisors === undefined ? current.designAdvisors : designAdvisors,
       }, { existingAdvisors: current.designAdvisors });
       const references = await this.referenceSummaries(modeId);
-      if (JSON.stringify(content) !== JSON.stringify(current)) {
-        // A single atomic replacement keeps both roles on the same saved version.
-        const temp = path.join(this.modesRoot, `.content-${randomUUID()}.tmp`);
-        try {
-          await writeJson(temp, content);
-          await fs.rename(temp, path.join(directory, modeContentFile));
-        } finally { await fs.rm(temp, { force: true }); }
-      }
-      return { ...mode, ...content, references };
+      return saveCodes(directory, current.referenceCodes, referenceCodes, async manifest => {
+        content.referenceCodes = manifest;
+        const views = await codeViews(directory, manifest);
+        if (JSON.stringify(content) !== JSON.stringify(current)) {
+          const temp = path.join(this.modesRoot, `.content-${randomUUID()}.tmp`);
+          try {
+            await writeJson(temp, content);
+            await fs.rename(temp, path.join(directory, modeContentFile));
+          } catch (error) {
+            await fs.rm(temp, { force: true });
+            throw error;
+          }
+        }
+        return { ...mode, ...content, referenceCodes: views, references };
+      });
     });
   }
 
@@ -733,8 +821,20 @@ export class CuebankModes {
   async read(modeId) {
     await this.init();
     const mode = await this.modeSummary(modeId);
-    return { ...mode, ...await readModeContent(this.modeDir(modeId)),
+    const directory = this.modeDir(modeId);
+    const content = await readModeContent(directory);
+    return { ...mode, ...content, referenceCodes: await codeViews(directory, content.referenceCodes),
       references: await this.referenceSummaries(modeId) };
+  }
+
+  exportArchive(modeId, options) {
+    return this.mutate(async () => {
+      await this.modeSummary(modeId);
+      const directory = this.modeDir(modeId);
+      const content = await readModeContent(directory);
+      await codeViews(directory, content.referenceCodes, directory, true);
+      return exportArchive(directory, options);
+    });
   }
 
   async getDefault() {
@@ -881,11 +981,14 @@ export class CuebankModes {
       const mode = { schema, id, title: original.title, createdAt: original.createdAt, ...(original.builtIn === true ? { builtIn: true } : {}) };
       return this.stage('import', this.modeDir(id), async target => {
         const children = await fs.readdir(source);
-        if (children.some(name => !['mode.json', 'SKILL.md', modeContentFile, 'scripts', 'references'].includes(name))) {
+        if (children.some(name => !['mode.json', 'SKILL.md', modeContentFile, 'scripts', 'references', 'reference-code'].includes(name))) {
           invalid('模式目录含有未知文件', 409);
         }
+        const originalContent = await readModeContent(source);
+        await codeViews(source, originalContent.referenceCodes, source, true);
         await copyTree(source, target);
         const content = await readModeContent(target);
+        const referenceCodes = await codeViews(target, content.referenceCodes, this.modeDir(id), true);
         await fs.rm(path.join(target, modeContentFile), { force: true });
         await writeJson(path.join(target, modeContentFile), content);
         await ensureDirectory(path.join(target, 'scripts'));
@@ -907,7 +1010,7 @@ export class CuebankModes {
         }
         await fs.rm(path.join(target, 'mode.json'));
         await writeJson(path.join(target, 'mode.json'), mode);
-        return { ...mode, ...content, references: references.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id)) };
+        return { ...mode, ...content, referenceCodes, references: references.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id)) };
       });
     });
   }

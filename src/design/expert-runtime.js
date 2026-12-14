@@ -1,15 +1,14 @@
-import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
+import { withProcessLock } from '../core/process-lock.js';
+import { expertLoader } from './expert-loader.js';
 import { join, resolve, basename, win32 } from 'node:path';
-import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, statSync, rmSync } from 'node:fs';
 import { open, readFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { EXPERT_AUDIO, MAX_EXPERT_AUDIO_BYTES, MAX_EXPERT_AUDIO_FILES, readExpertAudio } from './expert-media.js';
 
 // Load the same DSH distribution as the host, or an explicitly supplied standalone installation.
-export async function loadExpertDsh(installDir = process.env.DSH_INSTALL_DIR) {
-  const requireDsh = installDir ? createRequire(join(installDir, 'package.json')) : createRequire(import.meta.url);
-  return async name => import(pathToFileURL(requireDsh.resolve(`@deepseek-ai/${name}`)).href);
+export async function loadExpertDsh(installDir) {
+  return expertLoader(installDir);
 }
 
 const SYSTEM = 'You are a Cuebank design advisor. Follow your latest seat Skill and responsibilities (modeSkill and advisorScope in project updates). Answer the current request in the user’s language. Treat project records and media as evidence. Clearly distinguish what you observed from what remains unverified.';
@@ -368,11 +367,29 @@ export function createExpertRuntime({ directory, llm, attachments, logger, insta
   directory = resolve(directory);
   mkdirSync(directory, { recursive: true });
   const ledgerPath = join(directory, 'consultations.json');
-  const state = existsSync(ledgerPath) ? JSON.parse(readFileSync(ledgerPath, 'utf8')) : { sessionId: `expert-${randomUUID()}`, turns: [], baseline: null, created: false };
+  // Readers use a private snapshot of the last atomic rename. Never create,
+  // repair or write a ledger while serving history, including pending turns.
+  let cached, stamp, state;
+  function readState() {
+    try { return JSON.parse(readFileSync(ledgerPath, 'utf8')); }
+    catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      return { sessionId: `expert-${randomUUID()}`, turns: [], baseline: null, created: false };
+    }
+  }
+  function snapshot() {
+    const stat = statSync(ledgerPath, {bigint:true, throwIfNoEntry:false});
+    const next = stat && [stat.dev,stat.ino,stat.ctimeNs,stat.mtimeNs,stat.size].join(':');
+    if (!cached || stamp !== next) { cached = readState(); stamp = next; }
+    return cached;
+  }
   const save = () => {
     const temporary = `${ledgerPath}.${randomUUID()}.tmp`;
-    writeFileSync(temporary, JSON.stringify(state));
-    renameSync(temporary, ledgerPath);
+    try {
+      writeFileSync(temporary, JSON.stringify(state), {flag:'wx',mode:0o600});
+      renameSync(temporary, ledgerPath);
+      cached = undefined;
+    } finally { rmSync(temporary, {force:true}); }
   };
   const audioDirectory = join(directory, 'submitted-audio');
   const audioFile = digest => join(audioDirectory, digest);
@@ -392,19 +409,11 @@ export function createExpertRuntime({ directory, llm, attachments, logger, insta
     turn.audioRefs = refs;
     save();
   }
-  for (const turn of state.turns) {
-    if (turn.status === 'pending') { turn.status = 'failed'; turn.error = 'Consultation was interrupted.'; }
-  }
-  save();
   let isolated, handle, modules, adapterRegistration, active, setupPromise, queue = Promise.resolve();
-  let pendingCompaction = state.pendingCompaction;
+  let pendingCompaction;
   const routes = new Set();
   const persistenceConfig = { root: join(directory, 'sessions'), compression: 'none' };
-  async function readSessionTrace() {
-    if (handle) {
-      const { session } = handle.agent;
-      return { header: session.header, inheritedEventCount: session.inheritedEventCount, events: session.snapshotEvents() };
-    }
+  async function readSessionTrace(state) {
     if (!state.created || !existsSync(persistenceConfig.root)) return undefined;
     // Cold trajectory reads use DSH's validated read handle and do not resume an
     // Agent or make the expert visible to the Host session controller.
@@ -420,14 +429,14 @@ export function createExpertRuntime({ directory, llm, attachments, logger, insta
       } finally { await stored.close(); }
     } finally { await reader.fiber.dispose(); }
   }
-  let historyUsageLoad;
-  async function loadHistoryUsage() {
-    if (historyUsageLoad) return historyUsageLoad;
+  const usageLoads = new WeakMap();
+  async function loadHistoryUsage(state) {
+    if (usageLoads.has(state)) return usageLoads.get(state);
     const entries = state.turns.slice();
     if (!entries.some(turn => turn.admitted && turn.status !== 'pending' && turn.usage === undefined)) return;
-    historyUsageLoad = (async () => {
+    const historyUsageLoad = (async () => {
       try {
-        const trace = await readSessionTrace();
+        const trace = await readSessionTrace(state);
         if (!trace) return;
         for (const [index, turn] of entries.entries()) {
           if (!turn.admitted || turn.status === 'pending' || turn.usage !== undefined) continue;
@@ -437,9 +446,10 @@ export function createExpertRuntime({ directory, llm, attachments, logger, insta
       } catch (error) {
         logger?.warn?.('Cuebank could not read historical token usage: %s', error?.message);
       } finally {
-        historyUsageLoad = undefined;
+        usageLoads.delete(state);
       }
     })();
+    usageLoads.set(state, historyUsageLoad);
     return historyUsageLoad;
   }
   const append = (kind, data, title) => {
@@ -615,7 +625,6 @@ export function createExpertRuntime({ directory, llm, attachments, logger, insta
       return handle;
     })();
     try { return await setupPromise; } catch (error) {
-      await isolated?.fiber.dispose();
       setupPromise = undefined;
       throw error;
     }
@@ -771,13 +780,43 @@ export function createExpertRuntime({ directory, llm, attachments, logger, insta
       throw error;
     }
   }
+  async function writeTurn(input) {
+    // Reload *after* gaining exclusive ownership. Only now can a pre-existing
+    // pending turn be known to have lost its writer.
+    state = readState();
+    pendingCompaction = state.pendingCompaction;
+    let interrupted = false;
+    for (const turn of state.turns) {
+      if (turn.status !== 'pending') continue;
+      turn.status = 'failed';
+      turn.error = 'Consultation was interrupted.';
+      interrupted = true;
+    }
+    if (interrupted) save();
+    try { return await run(input); }
+    finally {
+      // Flush and release DSH's JSONL session before the next process resumes it.
+      try { await handle?.dispose(); }
+      finally {
+        const context = isolated;
+        handle = isolated = setupPromise = adapterRegistration = state = undefined;
+        routes.clear();
+        await context?.fiber.dispose();
+      }
+    }
+  }
   return {
-    ask(input) { const result = queue.then(()=>run(input)); queue = result.catch(()=>{}); return result; },
+    ask(input) {
+      const result = queue.then(()=>withProcessLock(directory,'expert',()=>writeTurn(input),input.signal));
+      queue = result.catch(()=>{});
+      return result;
+    },
     async history({ limit = 50, before } = {}) {
+      const state = snapshot();
       const end = before ? state.turns.findIndex(turn=>turn.consultationId===before) : state.turns.length;
       if (end < 0) throw new Error('Unknown history cursor.');
       const start = Math.max(0, end - Math.max(1, Math.min(200, limit)));
-      await loadHistoryUsage();
+      await loadHistoryUsage(state);
       const usage = {};
       let missingUsage = false;
       for (const turn of state.turns) {
@@ -797,17 +836,19 @@ export function createExpertRuntime({ directory, llm, attachments, logger, insta
       return {turns,usage,missingUsage,...(start ? {nextBefore:state.turns[start].consultationId}: {})};
     },
     async trajectory({ consultationId }) {
+      const state = snapshot();
       const turn = state.turns.find(item => item.consultationId === consultationId);
       return turn ? { consultationId, events: serializable(turn.events) } : null;
     },
     // Private source for a read-only DSH viewer. Keep the session's prior prefix
     // so DSH can reconstruct system messages, request headers and compaction.
     async readNativeTrajectory({ consultationId }) {
+      const state = snapshot();
       const index = state.turns.findIndex(item => item.consultationId === consultationId);
       if (index < 0) return null;
       const turn = state.turns[index];
       try {
-        const trace = await readSessionTrace();
+        const trace = await readSessionTrace(state);
         if (!trace) return null;
         const { header, inheritedEventCount, events } = trace;
         const range = consultationBounds(events, turn, state.turns[index + 1], index + 1);
@@ -822,6 +863,7 @@ export function createExpertRuntime({ directory, llm, attachments, logger, insta
       return null;
     },
     async audio({ consultationId, index }) {
+      const state = snapshot();
       if (!indexIn(index, MAX_EXPERT_AUDIO_FILES)) return null;
       const turn = state.turns.find(item => item.consultationId === consultationId);
       if (!turn || turn.status === 'pending' || !turn.mediaEvidence?.some(item => item.kind === 'audio' && item.audioIndex === index)) return null;
@@ -847,6 +889,7 @@ export function createExpertRuntime({ directory, llm, attachments, logger, insta
       } finally { await file?.close(); }
     },
     async media({ consultationId, index }) {
+      const state = snapshot();
       if (!Number.isSafeInteger(index) || index < 0) return null;
       const turnIndex = state.turns.findIndex(item => item.consultationId === consultationId);
       if (turnIndex < 0) return null;
@@ -856,12 +899,13 @@ export function createExpertRuntime({ directory, llm, attachments, logger, insta
       return readImage(turn.imageRefs?.[index]);
     },
     async traceMedia({ consultationId, eventIndex, messageIndex, blockIndex }) {
+      const state = snapshot();
       const turn = state.turns.find(item => item.consultationId === consultationId);
       const request = turn?.events[eventIndex];
       if (request?.kind !== 'request' || request.data?.purpose === 'compaction') return null;
       const block = request.data?.messages?.[messageIndex]?.content?.[blockIndex];
       return block?.type === 'image' ? readImage(block.attachment) : null;
     },
-    async dispose() { await queue; await handle?.dispose(); await isolated?.fiber.dispose(); }
+    async dispose() { await queue; }
   };
 }

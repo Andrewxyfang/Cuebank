@@ -1,3 +1,4 @@
+import {withProcessLock} from '../core/process-lock.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {lstat,mkdir,readFile,realpath,rename,rm,stat,writeFile} from 'node:fs/promises';
 import path from 'node:path';
@@ -326,10 +327,11 @@ export function createDesignConsultations({store,modes,createRuntime,listModels=
     if(!runtimes.has(key))runtimes.set(key,createRuntime({directory:advisorDirectory(id,advisor),projectId:id}));
     return runtimes.get(key);
   }
-  function enqueue(id, operation) {
+  function enqueue(id, operation, signal) {
     const previous=queues.get(id)??Promise.resolve();
     const barrier=deletionBarrier;
-    const task=Promise.allSettled([previous,barrier]).then(operation);
+    const task=Promise.allSettled([previous,barrier]).then(()=>
+      withProcessLock(store.root,'consult:'+id,operation,signal));
     queues.set(id,task);
     const release=()=>{if(queues.get(id)===task)queues.delete(id);};
     return task.finally(release);
@@ -484,7 +486,7 @@ export function createDesignConsultations({store,modes,createRuntime,listModels=
       if(typeof id!=='string'||!idPattern.test(id))throw failure('INVALID_PROJECT_ID','Cuebank 项目 ID 无效。',400);
       // Both old and new consultations share a content-addressed image store.
       // Wait for existing writes, and defer new writes until cleanup finishes.
-      const task=Promise.allSettled([deletionBarrier,...queues.values()]).then(async()=>{
+      const task=Promise.allSettled([deletionBarrier,...queues.values()]).then(()=>withProcessLock(store.root,'consult:'+id,async()=>{
         deleting.add(id);
         try {
           const project=await store.deleteProject(args);
@@ -518,7 +520,7 @@ export function createDesignConsultations({store,modes,createRuntime,listModels=
         } finally {
           deleting.delete(id);
         }
-      });
+      }));
       deletionBarrier=task.catch(()=>{});
       return task;
     },
@@ -637,7 +639,7 @@ export function createDesignConsultations({store,modes,createRuntime,listModels=
         }
         const {consultationId,reply}=replies[0]??{};
         return {replies,...(replies.length===1?{consultationId,reply}:{})};
-      });
+      },signal);
     },
     async close() {
       closed=true;

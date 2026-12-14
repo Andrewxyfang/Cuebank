@@ -1,3 +1,4 @@
+import {withProcessLock} from './process-lock.js';
 import {constants,createReadStream} from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -535,7 +536,7 @@ export class CuebankStore {
   async withProjectLock(projectId,task) {
     this.dir(projectId);
     const previous=this.locks.get(projectId)??Promise.resolve();
-    const next=previous.catch(()=>{}).then(task);
+    const next=previous.catch(()=>{}).then(()=>withProcessLock(this.root,'project:'+projectId,task));
     this.locks.set(projectId,next);
     try { return await next; } finally { if(this.locks.get(projectId)===next) this.locks.delete(projectId); }
   }

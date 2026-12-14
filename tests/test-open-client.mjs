@@ -22,6 +22,21 @@ const ui = Function(`"use strict";
     containedVideoFrame, captureTime, seekAnchor };
 `)();
 
+test('background consultation updates bridge missed pages even from an empty history',async()=>{
+  const read=Function(section('async function readDesignUpdates(', 'const designAdvisorLabel=')+'; return readDesignUpdates;')();
+  const rows=Array.from({length:73},(_,i)=>({consultationId:String(73-i)}));
+  const load=async(before,seat)=>{
+    if(before)assert.equal(seat,'main');
+    const start=before?rows.findIndex(t=>t.consultationId===before)+1:0;
+    const turns=rows.slice(start,start+30);
+    return {turns,advisorId:'main',nextBefore:start+30<rows.length?turns.at(-1).consultationId:undefined};
+  };
+  assert.equal((await read(load)).turns.length,30);
+  assert.deepEqual((await read(load,null)).turns,rows);
+  assert.deepEqual((await read(load,'29')).turns,rows.slice(0,60));
+  assert.deepEqual((await read(load,'66')).turns,rows.slice(0,30));
+});
+
 test('Web registration, storage and API are scoped to the open bundle', async () => {
   const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(source.match(/__ModuleLoader__\.load\(\{\s*id:'([^']+)'/)[1], pkg.name);
@@ -55,6 +70,46 @@ test('mode track rename preserves both injection lists and independent advisor m
   assert.ok(ui.designProviderModelValid(model));
   assert.equal(model.contextWindow, 128000);
   assert.deepEqual(model.inputModalities, ['text', 'image', 'audio']);
+});
+
+test('mode code drafts distinguish managed copies, replacement paths, removals and legacy links', async () => {
+  const { injectedModeSkill } = await import('../src/core/mode-skill.js');
+  const saved = { id:'r', name:'lib', description:'read `demo`', path:'C:/store/lib', type:'directory', fileCount:1, files:['main.js'] };
+  const mode = { id:'m', title:'Code', skill:'Build', enginePath:'C:/legacy', referenceCodes:[saved] };
+  const draft = ui.modeForm({mode});
+  assert.equal(ui.modeDraftChanged(draft),false);
+  assert.equal(ui.modeFormBody(draft),null);
+  assert.equal(ui.modeDraftSkill(mode.skill,[],[],draft.productionInjection,draft),injectedModeSkill(mode));
+  draft.title='Renamed';
+  assert.deepEqual(ui.modeFormBody(draft),{modeId:'m',title:'Renamed'});
+  draft.title=mode.title;
+  const row=draft.referenceCodes[0];
+  row.description=' Edited ';
+  assert.equal(ui.modeDraftChanged(draft),true);
+  assert.deepEqual(ui.modeFormBody(draft),{modeId:'m',referenceCodes:[{id:'r',description:'Edited'}]});
+  row.replacing=true;
+  assert.equal(ui.modeFormBody(draft),null);
+  row.sourcePath=' "C:/A B/file.js" ';
+  draft.referenceCodes.push({sourcePath:'C:/folder',description:'Library'});
+  assert.deepEqual(ui.modeFormBody(draft).referenceCodes,[{id:'r',description:'Edited',sourcePath:'C:/A B/file.js'},
+    {sourcePath:'C:/folder',description:'Library'}]);
+  const preview=ui.modeDraftSkill(mode.skill,[],[],draft.productionInjection,draft);
+  assert.match(preview,/待复制/);
+  assert.doesNotMatch(preview,/C:\/store|C:\/A B/);
+  draft.referenceCodes=[];
+  assert.deepEqual(ui.modeFormBody(draft),{modeId:'m',referenceCodes:[]});
+});
+
+test('new modes require complete code entries and permit up to 32', () => {
+  const draft=ui.modeForm();
+  draft.referenceCodes.push({sourcePath:'',description:''});
+  assert.equal(ui.modeDraftChanged(draft),true);
+  draft.title='New';draft.production.text='Build';
+  assert.equal(ui.modeFormBody(draft),null);
+  draft.referenceCodes=Array.from({length:32},(_,i)=>({sourcePath:`C:/test${i}`,description:'Demo'}));
+  assert.equal(ui.modeFormBody(draft).referenceCodes.length,32);
+  draft.referenceCodes.push({sourcePath:'C:/extra',description:'Extra'});
+  assert.equal(ui.modeFormBody(draft),null);
 });
 
 test('timeline records retain media ranges, reference code and working folder', () => {

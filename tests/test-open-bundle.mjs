@@ -39,13 +39,16 @@ test('open bundle: nine tools, two Skills, clean startup and portable design pro
     if(!response.ok)throw new Error(`${response.status} ${await response.text()}`);
     return response;
   };
+  const screenshot=await request('/project-timeline.png');
+  assert.equal(screenshot.headers.get('content-type'),'image/png');
+  assert.deepEqual(Buffer.from(await screenshot.arrayBuffer()),await readFile(new URL('../src/assets/project-timeline.png',import.meta.url)));
   const modes=await (await request('/modes')).json();
   assert.equal(modes.modes.length,2);
   assert.equal((await call('mode',{})).title,'MV动画原创');
   assert.deepEqual((await call('read',{mode:'list'})).projects,[]);
   const {projectId}=await call('create_project',{title:'Original'});
   const info=await call('consult_design',{projectId,action:'info'});
-  assert.equal(info.advisors.length,6);assert(info.advisors.every(a=>a.hasSkill&&a.capabilities.status==='unconfigured'));
+  assert.equal(info.advisors.length,2);assert(info.advisors.every(a=>a.hasSkill&&a.capabilities.status==='unconfigured'));
   const {results}=await call('attach',{projectId,items:[
     {kind:'素材',startMs:0,endMs:0,description:'星',key:'shape'},
     {kind:'画面',startMs:0,endMs:800,description:'夜色',referenceRecordIds:['$shape']},
@@ -65,12 +68,12 @@ test('open bundle: nine tools, two Skills, clean startup and portable design pro
   assert.deepEqual(await readFile(clip.render.videoPath),await readFile(videoPath));
   const r=await call('read',{projectId:project.id,mode:'record',recordId:results[1].id});
   assert.deepEqual(r.mark.referenceRecordIds,[results[0].id]);assert.equal(r.annotations.length,1);
-  const analysis=modes.modes.find(m=>m.title==='音乐MV解析模式');assert(analysis);
+  const analysis=modes.modes.find(m=>m.title==='视频解析');assert(analysis);
   await request('/default-mode',{modeId:analysis.id});
   const next=await call('create_project',{title:'Analysis'});
   assert.equal(next.modeId,analysis.id);
   assert.equal((await call('consult_design',{projectId:next.projectId,action:'info'})).advisors.length,0);
-  assert.equal((await call('consult_design',{projectId,action:'info'})).advisors.length,6);
+  assert.equal((await call('consult_design',{projectId,action:'info'})).advisors.length,2);
   const file=join(folder,'note.png');await writeFile(file,Buffer.from('test fixture'));
   const {mark}=await call('attach',{projectId:project.id,kind:'参考',description:'本地文件',startMs:0,endMs:0,reference:{image:file}});
   assert.equal((await readFile(join(dataDir,'projects',project.id,mark.reference.image))).toString(),'test fixture');
